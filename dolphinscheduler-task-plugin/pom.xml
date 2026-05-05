@@ -41,6 +41,7 @@
         <module>dolphinscheduler-task-sqoop</module>
         <module>dolphinscheduler-task-procedure</module>
         <module>dolphinscheduler-task-seatunnel</module>
+        <module>dolphinscheduler-task-seatunnelx</module>
         <module>dolphinscheduler-task-emr</module>
         <module>dolphinscheduler-task-k8s</module>
         <module>dolphinscheduler-task-zeppelin</module>

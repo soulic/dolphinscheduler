@@ -102,6 +102,7 @@ dolphinscheduler-task-python
 dolphinscheduler-task-remoteshell
 dolphinscheduler-task-sagemaker
 dolphinscheduler-task-seatunnel
+dolphinscheduler-task-seatunnelx
 dolphinscheduler-task-shell
 dolphinscheduler-task-spark
 dolphinscheduler-task-sql
