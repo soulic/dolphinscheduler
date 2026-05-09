@@ -43,8 +43,10 @@ public class SeatunnelApiClient {
         if (StringUtils.isNotBlank(jobName)) {
             uriBuilder.addParameter(SeatunnelxConstants.JOB_NAME, jobName);
         }
+        
+        uriBuilder.addParameter(SeatunnelxConstants.FORMART, SeatunnelxConstants.FORMART_HOCON);
         HttpPost httpPost = new HttpPost(uriBuilder.build());
-        httpPost.addHeader("Content-Type", "application/json; charset=utf-8");
+        httpPost.addHeader("Content-Type", "text/plain; charset=utf-8");
         httpPost.setHeader("Accept", "application/json");
         addAuthHeader(httpPost);
         httpPost.setEntity(new StringEntity(jobConfig, StandardCharsets.UTF_8));

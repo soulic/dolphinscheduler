@@ -28,6 +28,8 @@ public class SeatunnelxConstants {
     public static final String JOB_INFO = "job-info";
     public static final String RUNNING_JOB = "running-job";
     public static final String FINISHED_JOBS = "finished-jobs";
+    public static final String FORMART = "format";
+    public static final String FORMART_HOCON = "hocon";
 
     public static final String JOB_ID = "jobId";
     public static final String JOB_NAME = "jobName";

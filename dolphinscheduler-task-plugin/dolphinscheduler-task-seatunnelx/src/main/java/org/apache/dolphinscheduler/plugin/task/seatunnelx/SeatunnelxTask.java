@@ -17,16 +17,12 @@
 
 package org.apache.dolphinscheduler.plugin.task.seatunnelx;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.dolphinscheduler.common.utils.JSONUtils;
 import org.apache.dolphinscheduler.plugin.task.api.AbstractRemoteTask;
 import org.apache.dolphinscheduler.plugin.task.api.TaskException;
 import org.apache.dolphinscheduler.plugin.task.api.TaskExecutionContext;
-import org.apache.dolphinscheduler.plugin.task.api.model.Property;
 import org.apache.dolphinscheduler.plugin.task.api.parameters.AbstractParameters;
 import org.apache.dolphinscheduler.plugin.task.api.resource.ResourceContext;
 
@@ -34,15 +30,12 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 
 import static org.apache.dolphinscheduler.plugin.task.api.TaskConstants.EXIT_CODE_FAILURE;
 import static org.apache.dolphinscheduler.plugin.task.api.TaskConstants.EXIT_CODE_SUCCESS;
 
 @Slf4j
 public class SeatunnelxTask extends AbstractRemoteTask {
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
-
     private final TaskExecutionContext taskExecutionContext;
     private SeatunnelxParameters seatunnelxParameters;
     private SeatunnelApiClient seatunnelApiClient;
@@ -184,33 +177,6 @@ public class SeatunnelxTask extends AbstractRemoteTask {
                     StandardCharsets.UTF_8);
         }
 
-        configContent = injectTaskParameters(configContent);
         return configContent;
-    }
-
-    private String injectTaskParameters(String configContent) {
-        try {
-            JsonNode configNode = OBJECT_MAPPER.readTree(configContent);
-            if (!configNode.has("env")) {
-                ((ObjectNode) configNode).putObject("env");
-            }
-            JsonNode envNode = configNode.get("env");
-            if (!envNode.isObject()) {
-                return configContent;
-            }
-            ObjectNode envObjectNode = (ObjectNode) envNode;
-
-            Map<String, Property> prepareParamsMap = taskExecutionContext.getPrepareParamsMap();
-            if (prepareParamsMap != null && !prepareParamsMap.isEmpty()) {
-                for (Map.Entry<String, Property> entry : prepareParamsMap.entrySet()) {
-                    envObjectNode.put(entry.getKey(), entry.getValue().getValue());
-                }
-            }
-
-            return OBJECT_MAPPER.writeValueAsString(configNode);
-        } catch (Exception e) {
-            log.warn("Failed to inject task parameters into config, using original config", e);
-            return configContent;
-        }
     }
 }
