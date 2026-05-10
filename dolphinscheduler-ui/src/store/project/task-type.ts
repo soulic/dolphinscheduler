@@ -153,6 +153,10 @@ export const TASK_TYPES_MAP = {
   REMOTESHELL: {
     alias: 'REMOTESHELL',
     helperLinkDisable: true
+  },
+  SEATUNNELX: {
+    alias: 'SeaTunnelX',
+    helperLinkDisable: true
   }
 } as {
   [key in TaskType]: {

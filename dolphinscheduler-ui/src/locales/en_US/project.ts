@@ -625,6 +625,18 @@ export default {
     sea_tunnel_queue: 'Queue',
     sea_tunnel_master_url_tips:
       'Please enter the master url, e.g., 127.0.0.1:7077',
+    sea_tunnel_api_url: 'API URL',
+    sea_tunnel_api_url_tips:
+      'Please enter the SeaTunnel API URL, e.g., http://127.0.0.1:5801',
+    sea_tunnel_api_version: 'API Version',
+    sea_tunnel_job_name: 'Job Name',
+    sea_tunnel_job_name_tips: 'Please enter the job name',
+    sea_tunnel_username: 'Username',
+    sea_tunnel_username_tips: 'Please enter the username',
+    sea_tunnel_password: 'Password',
+    sea_tunnel_password_tips: 'Please enter the password',
+    sea_tunnel_poll_interval: 'Poll Interval(s)',
+    sea_tunnel_poll_interval_tips: 'Please enter the poll interval',
     add_pre_task_check_condition: 'Add pre task check condition',
     switch_condition: 'Condition',
     switch_branch_flow: 'Branch Flow',

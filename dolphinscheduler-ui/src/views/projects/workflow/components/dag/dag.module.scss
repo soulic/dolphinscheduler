@@ -144,6 +144,9 @@ $bgLight: #ffffff;
     &.icon-seatunnel {
       background-image: url('/images/task-icons/seatunnel.png');
     }
+    &.icon-seatunnelx {
+      background-image: url('/images/task-icons/seatunnelx.png');
+    }
     &.icon-spark {
       background-image: url('/images/task-icons/spark.png');
     }
@@ -253,6 +256,9 @@ $bgLight: #ffffff;
       }
       &.icon-seatunnel {
         background-image: url('/images/task-icons/seatunnel_hover.png');
+      }
+      &.icon-seatunnelx {
+        background-image: url('/images/task-icons/seatunnelx_hover.png');
       }
       &.icon-spark {
         background-image: url('/images/task-icons/spark_hover.png');

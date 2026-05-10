@@ -148,6 +148,11 @@ export default defineComponent({
         image: `${import.meta.env.BASE_URL}images/task-icons/seatunnel.png`
       },
       {
+        taskType: 'SEATUNNELX',
+        color: '#2BA471',
+        image: `${import.meta.env.BASE_URL}images/task-icons/seatunnelx.png`
+      },
+      {
         taskType: 'DINKY',
         color: '#d69f5b',
         image: `${import.meta.env.BASE_URL}images/task-icons/dinky.png`

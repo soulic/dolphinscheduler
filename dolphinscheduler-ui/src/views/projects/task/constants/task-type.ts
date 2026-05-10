@@ -51,6 +51,7 @@ export type TaskType =
   | 'DATA_FACTORY'
   | 'REMOTESHELL'
   | 'ALIYUN_SERVERLESS_SPARK'
+  | 'SEATUNNELX'
 
 export type TaskExecuteType = 'STREAM' | 'BATCH'
 
@@ -185,6 +186,10 @@ export const TASK_TYPES_MAP = {
   },
   ALIYUN_SERVERLESS_SPARK: {
     alias: 'ALIYUN_SERVERLESS_SPARK',
+    helperLinkDisable: true
+  },
+  SEATUNNELX: {
+    alias: 'SeaTunnelX',
     helperLinkDisable: true
   }
 } as {

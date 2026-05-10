@@ -472,6 +472,9 @@ interface ITaskParams {
   yarnQueue?: string
   awsRegion?: string
   kubeConfig?: string
+  apiUrl?: string
+  apiVersion?: string
+  pollInterval?: number
 }
 
 interface INodeData

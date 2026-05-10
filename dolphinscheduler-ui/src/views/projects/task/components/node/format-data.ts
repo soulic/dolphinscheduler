@@ -243,6 +243,19 @@ export function formatParams(data: INodeData): {
     }
   }
 
+  if (data.taskType === 'SEATUNNELX') {
+    taskParams.apiUrl = data.apiUrl
+    taskParams.apiVersion = data.apiVersion
+    taskParams.useCustom = data.useCustom
+    if (!data.useCustom) {
+      taskParams.rawScript = ''
+    }
+    taskParams.username = data.username
+    taskParams.password = data.password
+    taskParams.pollInterval = data.pollInterval
+    taskParams.jobName = data.jobName
+  }
+
   if (data.taskType === 'SWITCH') {
     taskParams.switchResult = {}
     taskParams.switchResult.dependTaskList = data.dependTaskList
