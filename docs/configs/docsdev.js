@@ -150,6 +150,10 @@ export default {
                                 link: '/en-us/docs/3.4.1/user_doc/guide/task/seatunnel.html',
                             },
                             {
+                                title: 'SeaTunnelX (REST)',
+                                link: '/en-us/docs/3.4.1/user_doc/guide/task/seatunnelx.html',
+                            },
+                            {
                                 title: 'Amazon EMR',
                                 link: '/en-us/docs/3.4.1/user_doc/guide/task/emr.html',
                             },
@@ -876,6 +880,10 @@ export default {
                             {
                                 title: 'SeaTunnel',
                                 link: '/zh-cn/docs/3.4.1/user_doc/guide/task/seatunnel.html',
+                            },
+                            {
+                                title: 'SeaTunnelX (REST)',
+                                link: '/zh-cn/docs/3.4.1/user_doc/guide/task/seatunnelx.html',
                             },
                             {
                                 title: 'Amazon EMR',
