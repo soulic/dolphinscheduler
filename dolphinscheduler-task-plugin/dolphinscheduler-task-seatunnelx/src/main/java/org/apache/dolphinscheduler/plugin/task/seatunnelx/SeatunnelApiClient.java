@@ -90,6 +90,14 @@ public class SeatunnelApiClient {
         String endpoint =
                 apiVersion == ApiVersionEnum.V1 ? SeatunnelxConstants.RUNNING_JOB : SeatunnelxConstants.JOB_INFO;
         JsonNode response = parseObject(executeRequest(new HttpGet(buildUrl(endpoint + "/" + jobId))));
+        // Both 2.3.8's legacy handler and 2.3.12's service return only jobId when absent.
+        JsonNode returnedId = response.get(SeatunnelxConstants.JOB_ID);
+        if (response.size() == 1 && returnedId != null && jobId.equals(returnedId.asText())) {
+            throw new SeatunnelApiException(NOT_FOUND, null);
+        }
+        if (returnedId != null && !jobId.equals(returnedId.asText())) {
+            throw new SeatunnelApiException(PROTOCOL, null);
+        }
         JsonNode status = response.get(SeatunnelxConstants.JOB_STATUS);
         if (status == null || !status.isTextual() || StringUtils.isBlank(status.asText())) {
             throw new SeatunnelApiException(PROTOCOL, null);

@@ -94,6 +94,10 @@ public class SeatunnelxTask extends AbstractRemoteTask {
         }
     }
 
+    /**
+     * One tracking thread owns remote status. Query failures receive three bounded retries;
+     * exhausting them leaves the remote job untouched and keeps its id available for reconciliation.
+     */
     @Override
     public void trackApplicationStatus() throws TaskException {
         String currentJobId = StringUtils.isNotEmpty(getAppIds()) ? getAppIds() : jobId;
@@ -101,54 +105,70 @@ public class SeatunnelxTask extends AbstractRemoteTask {
             setExitStatusCode(EXIT_CODE_FAILURE);
             throw new TaskException("Cannot track SeaTunnel job status: jobId is empty");
         }
-
-        long pollIntervalMs = seatunnelxParameters.getPollInterval() != null
-                ? seatunnelxParameters.getPollInterval() * 1000L
-                : SeatunnelxConstants.DEFAULT_POLL_INTERVAL_MS;
-
+        int consecutiveFailures = 0;
         try {
             while (true) {
-                SeatunnelApiClient.JobStatusInfo statusInfo = seatunnelApiClient.getJobStatus(currentJobId);
-                String status = statusInfo.getJobStatus();
-                log.debug("SeaTunnel job {} status: {}", currentJobId, status);
-
-                if (StringUtils.isEmpty(status)) {
-                    log.warn("SeaTunnel job {} status is empty, treating as failed", currentJobId);
-                    setExitStatusCode(EXIT_CODE_FAILURE);
-                    return;
-                }
-
-                switch (status) {
-                    case SeatunnelxConstants.STATUS_FINISHED:
-                        setExitStatusCode(EXIT_CODE_SUCCESS);
-                        log.info("SeaTunnel job {} finished successfully", currentJobId);
-                        return;
-                    case SeatunnelxConstants.STATUS_FAILED:
-                        log.error("SeaTunnel job {} failed; inspect the remote server logs for details", currentJobId);
-                        setExitStatusCode(EXIT_CODE_FAILURE);
-                        return;
-                    case SeatunnelxConstants.STATUS_CANCELED:
-                        log.info("SeaTunnel job {} was cancelled", currentJobId);
-                        setExitStatusCode(EXIT_CODE_FAILURE);
-                        return;
-                    case SeatunnelxConstants.STATUS_UNKNOWABLE:
-                        log.error("SeaTunnel job {} status is UNKNOWABLE", currentJobId);
-                        setExitStatusCode(EXIT_CODE_FAILURE);
-                        return;
-                    case SeatunnelxConstants.STATUS_RUNNING:
-                    default:
-                        Thread.sleep(pollIntervalMs);
-                        break;
+                try {
+                    String status = seatunnelApiClient.getJobStatus(currentJobId).getJobStatus();
+                    if (SeatunnelxConstants.STATUS_UNKNOWABLE.equals(status)) {
+                        throw new SeatunnelApiException(SeatunnelApiException.ErrorKind.NOT_FOUND, null);
+                    }
+                    if (status == null) {
+                        throw new SeatunnelApiException(SeatunnelApiException.ErrorKind.PROTOCOL, null);
+                    }
+                    switch (status) {
+                        case SeatunnelxConstants.STATUS_FINISHED:
+                            setExitStatusCode(EXIT_CODE_SUCCESS);
+                            log.info("SeaTunnel job {} finished successfully", currentJobId);
+                            return;
+                        case SeatunnelxConstants.STATUS_FAILED:
+                        case SeatunnelxConstants.STATUS_CANCELED:
+                        case "SAVEPOINT_DONE":
+                            setExitStatusCode(EXIT_CODE_FAILURE);
+                            log.warn("SeaTunnel job {} ended with status {}; inspect the remote logs", currentJobId,
+                                    status);
+                            return;
+                        case "INITIALIZING":
+                        case "CREATED":
+                        case "PENDING":
+                        case "SCHEDULED":
+                        case SeatunnelxConstants.STATUS_RUNNING:
+                        case "FAILING":
+                        case "CANCELING":
+                        case "DOING_SAVEPOINT":
+                            break;
+                        default:
+                            throw new SeatunnelApiException(SeatunnelApiException.ErrorKind.PROTOCOL, null);
+                    }
+                    consecutiveFailures = 0;
+                    sleepBeforeNextPoll(seatunnelxParameters.getPollInterval() * 1000L);
+                } catch (SeatunnelApiException e) {
+                    boolean retryable = e.getKind() == SeatunnelApiException.ErrorKind.TRANSIENT
+                            || e.getKind() == SeatunnelApiException.ErrorKind.NOT_FOUND;
+                    if (!retryable || ++consecutiveFailures > 3) {
+                        throw new TaskException("Cannot query SeaTunnel job " + currentJobId
+                                + "; remote job may still be running", e);
+                    }
+                    log.warn("SeaTunnel job {} query failed: kind={}, retry={}/3", currentJobId,
+                            e.getKind(), consecutiveFailures);
+                    sleepBeforeNextPoll(1000L << (consecutiveFailures - 1));
                 }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             setExitStatusCode(EXIT_CODE_FAILURE);
-            throw new TaskException("SeaTunnel API task tracking interrupted", e);
+            throw new TaskException("SeaTunnel API task tracking interrupted; remote job may still be running");
+        } catch (TaskException e) {
+            setExitStatusCode(EXIT_CODE_FAILURE);
+            throw e;
         } catch (Exception e) {
             setExitStatusCode(EXIT_CODE_FAILURE);
-            throw new TaskException("Failed to track SeaTunnel job status", e);
+            throw new TaskException("Failed to track SeaTunnel job; remote job may still be running");
         }
+    }
+
+    void sleepBeforeNextPoll(long delayMs) throws InterruptedException {
+        Thread.sleep(delayMs);
     }
 
     @Override
