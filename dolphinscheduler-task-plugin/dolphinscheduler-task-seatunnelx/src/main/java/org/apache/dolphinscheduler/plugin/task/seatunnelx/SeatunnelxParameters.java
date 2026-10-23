@@ -24,13 +24,18 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.List;
-import java.util.regex.Pattern;
 
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
+/**
+ * REST task configuration. Inline scripts and a single downloaded resource are mutually exclusive.
+ * Missing new flags preserve legacy HOCON and stop-without-savepoint behavior.
+ */
 @Getter
 @Setter
 @NoArgsConstructor
@@ -45,13 +50,54 @@ public class SeatunnelxParameters extends AbstractParameters {
     private String password;
     private Integer pollInterval = 10;
     private String jobName;
+    private Boolean enableParameterSubstitution = false;
+    private Boolean stopWithSavePoint = false;
+
+    /** Returns the legacy ten-second default for an omitted or explicitly null interval. */
+    public Integer getPollInterval() {
+        return pollInterval == null ? 10 : pollInterval;
+    }
 
     @Override
     public boolean checkParameters() {
-        return StringUtils.isNotBlank(apiUrl)
-                && (BooleanUtils.isTrue(useCustom) && StringUtils.isNotBlank(rawScript)
-                || BooleanUtils.isFalse(useCustom) && CollectionUtils.isNotEmpty(resourceList)
-                && resourceList.size() == 1);
+        return validationError() == null;
+    }
+
+    // Field names only: validation errors must never disclose credentials or script content.
+    String validationError() {
+        if (StringUtils.isBlank(apiUrl)) {
+            return "apiUrl";
+        }
+        try {
+            URI uri = new URI(apiUrl);
+            if (!("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+                    || uri.getHost() == null || uri.getUserInfo() != null
+                    || uri.getRawQuery() != null || uri.getRawFragment() != null) {
+                return "apiUrl";
+            }
+        } catch (URISyntaxException e) {
+            return "apiUrl";
+        }
+        if (apiVersion == null) {
+            return "apiVersion";
+        }
+        if (getPollInterval() < 1 || getPollInterval() > 86400) {
+            return "pollInterval";
+        }
+        if (StringUtils.isNotBlank(username) != StringUtils.isNotBlank(password)) {
+            return "username/password";
+        }
+        if (useCustom == null) {
+            return "useCustom";
+        }
+        if (BooleanUtils.isTrue(useCustom)) {
+            return StringUtils.isBlank(rawScript) ? "rawScript" : null;
+        }
+        if (CollectionUtils.isEmpty(resourceList) || resourceList.size() != 1
+                || resourceList.get(0) == null || StringUtils.isBlank(resourceList.get(0).getResourceName())) {
+            return "resourceList";
+        }
+        return null;
     }
 
     @Override

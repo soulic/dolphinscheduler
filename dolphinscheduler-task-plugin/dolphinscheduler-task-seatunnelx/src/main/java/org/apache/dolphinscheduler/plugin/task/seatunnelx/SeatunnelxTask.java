@@ -17,8 +17,9 @@
 
 package org.apache.dolphinscheduler.plugin.task.seatunnelx;
 
-import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.lang3.StringUtils;
+import static org.apache.dolphinscheduler.plugin.task.api.TaskConstants.EXIT_CODE_FAILURE;
+import static org.apache.dolphinscheduler.plugin.task.api.TaskConstants.EXIT_CODE_SUCCESS;
+
 import org.apache.dolphinscheduler.common.utils.JSONUtils;
 import org.apache.dolphinscheduler.plugin.task.api.AbstractRemoteTask;
 import org.apache.dolphinscheduler.plugin.task.api.TaskException;
@@ -26,16 +27,22 @@ import org.apache.dolphinscheduler.plugin.task.api.TaskExecutionContext;
 import org.apache.dolphinscheduler.plugin.task.api.parameters.AbstractParameters;
 import org.apache.dolphinscheduler.plugin.task.api.resource.ResourceContext;
 
+import org.apache.commons.lang3.StringUtils;
+
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
 
-import static org.apache.dolphinscheduler.plugin.task.api.TaskConstants.EXIT_CODE_FAILURE;
-import static org.apache.dolphinscheduler.plugin.task.api.TaskConstants.EXIT_CODE_SUCCESS;
+import lombok.extern.slf4j.Slf4j;
 
+/**
+ * Submits a remote SeaTunnel job and follows the jobId recorded by AbstractRemoteTask.
+ * Configuration resources must already be downloaded by the Worker before init/handle.
+ */
 @Slf4j
 public class SeatunnelxTask extends AbstractRemoteTask {
+
     private final TaskExecutionContext taskExecutionContext;
     private SeatunnelxParameters seatunnelxParameters;
     private SeatunnelApiClient seatunnelApiClient;
@@ -50,10 +57,13 @@ public class SeatunnelxTask extends AbstractRemoteTask {
     public void init() {
         final String taskParams = taskExecutionContext.getTaskParams();
         this.seatunnelxParameters = JSONUtils.parseObject(taskParams, SeatunnelxParameters.class);
-        log.info("Initialize SeaTunnel API task params: {}", JSONUtils.toPrettyJsonString(seatunnelxParameters));
         if (this.seatunnelxParameters == null || !this.seatunnelxParameters.checkParameters()) {
-            throw new TaskException("SeaTunnel API task params is not valid");
+            throw new TaskException("Invalid SeaTunnel API task parameter: "
+                    + (seatunnelxParameters == null ? "taskParams" : seatunnelxParameters.validationError()));
         }
+        log.info("Initialize SeaTunnel API task: version={}, configurationSource={}",
+                seatunnelxParameters.getApiVersion(),
+                Boolean.TRUE.equals(seatunnelxParameters.getUseCustom()) ? "inline" : "resource");
         this.seatunnelApiClient = new SeatunnelApiClient(
                 seatunnelxParameters.getApiUrl(),
                 seatunnelxParameters.getApiVersion(),
@@ -65,7 +75,7 @@ public class SeatunnelxTask extends AbstractRemoteTask {
     public void submitApplication() throws TaskException {
         try {
             String jobConfig = buildJobConfig();
-            log.info("Submit SeaTunnel job with config: {}", jobConfig);
+            log.info("Submit SeaTunnel job: configurationLength={}", jobConfig.length());
             jobId = seatunnelApiClient.submitJob(jobConfig, seatunnelxParameters.getJobName());
             setAppIds(jobId);
             log.info("SeaTunnel job submitted successfully, jobId: {}", jobId);
@@ -87,8 +97,8 @@ public class SeatunnelxTask extends AbstractRemoteTask {
             throw new TaskException("Cannot track SeaTunnel job status: jobId is empty");
         }
 
-        int pollIntervalMs = seatunnelxParameters.getPollInterval() != null
-                ? seatunnelxParameters.getPollInterval() * 1000
+        long pollIntervalMs = seatunnelxParameters.getPollInterval() != null
+                ? seatunnelxParameters.getPollInterval() * 1000L
                 : SeatunnelxConstants.DEFAULT_POLL_INTERVAL_MS;
 
         try {
