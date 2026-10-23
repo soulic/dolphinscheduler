@@ -18,6 +18,7 @@
 package org.apache.dolphinscheduler.plugin.task.seatunnelx;
 
 import static org.apache.dolphinscheduler.plugin.task.api.TaskConstants.EXIT_CODE_FAILURE;
+import static org.apache.dolphinscheduler.plugin.task.api.TaskConstants.EXIT_CODE_KILL;
 import static org.apache.dolphinscheduler.plugin.task.api.TaskConstants.EXIT_CODE_SUCCESS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -33,6 +34,7 @@ import org.apache.dolphinscheduler.common.utils.JSONUtils;
 import org.apache.dolphinscheduler.plugin.task.api.TaskCallBack;
 import org.apache.dolphinscheduler.plugin.task.api.TaskException;
 import org.apache.dolphinscheduler.plugin.task.api.TaskExecutionContext;
+import org.apache.dolphinscheduler.plugin.task.api.enums.TaskExecutionStatus;
 import org.apache.dolphinscheduler.plugin.task.api.model.Property;
 import org.apache.dolphinscheduler.plugin.task.api.model.ResourceInfo;
 import org.apache.dolphinscheduler.plugin.task.api.resource.ResourceContext;
@@ -45,8 +47,14 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
@@ -65,6 +73,12 @@ class SeatunnelxTaskTest {
 
         final List<Long> delays = new ArrayList<>();
         boolean interruptSleep;
+        boolean advanceClock;
+        long clock;
+
+        long nanoTime() {
+            return advanceClock ? clock : System.nanoTime();
+        }
 
         RecordingTask(TaskExecutionContext context) {
             super(context);
@@ -73,7 +87,10 @@ class SeatunnelxTaskTest {
         @Override
         void sleepBeforeNextPoll(long delayMs) throws InterruptedException {
             delays.add(delayMs);
-            if (interruptSleep) {
+            if (advanceClock) {
+                clock += TimeUnit.MILLISECONDS.toNanos(delayMs);
+            }
+            if (interruptSleep || Thread.currentThread().isInterrupted()) {
                 throw new InterruptedException();
             }
         }
@@ -248,6 +265,208 @@ class SeatunnelxTaskTest {
                 assertEquals(EXIT_CODE_FAILURE, task.getExitStatusCode());
                 assertTrue(task.delays.isEmpty());
             }
+        }
+    }
+
+    @Test
+    @Timeout(5)
+    void testCancelRequiresTerminalConfirmation() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            server.enqueue(new MockResponse().setBody("{\"jobId\":\"123\"}"));
+            server.enqueue(status("RUNNING"));
+            server.enqueue(status("CANCELED"));
+            RecordingTask task = trackingTask(server, "123");
+            task.cancelApplication();
+            assertEquals(-1, task.getExitStatusCode());
+            task.trackApplicationStatus();
+            assertEquals(EXIT_CODE_KILL, task.getExitStatusCode());
+            assertEquals(TaskExecutionStatus.KILL, task.getExitStatus());
+            assertEquals(3, server.getRequestCount());
+        }
+    }
+
+    @Test
+    @Timeout(5)
+    void testCancelDuringSubmitStopsPublishedJob() throws Exception {
+        CountDownLatch submitted = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (MockWebServer server = new MockWebServer()) {
+            server.setDispatcher(new Dispatcher() {
+
+                @Override
+                public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
+                    if (request.getPath().startsWith("/submit-job")) {
+                        submitted.countDown();
+                        assertTrue(release.await(3, TimeUnit.SECONDS));
+                        return new MockResponse().setBody("{\"jobId\":\"123\"}");
+                    }
+                    if (request.getPath().equals("/stop-job")) {
+                        return new MockResponse().setBody("{\"jobId\":\"123\"}");
+                    }
+                    return status("CANCELED");
+                }
+            });
+            server.start();
+            RecordingTask task = trackingTask(server, null);
+            Future<?> execution = executor.submit(() -> task.handle(mock(TaskCallBack.class)));
+            assertTrue(submitted.await(3, TimeUnit.SECONDS));
+            task.cancelApplication();
+            release.countDown();
+            execution.get(3, TimeUnit.SECONDS);
+            assertEquals(EXIT_CODE_KILL, task.getExitStatusCode());
+            assertEquals(3, server.getRequestCount());
+            assertTrue(server.takeRequest().getPath().startsWith("/submit-job"));
+            assertEquals("/stop-job", server.takeRequest().getPath());
+            assertEquals("/job-info/123", server.takeRequest().getPath());
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void testCancelRecoveredJob() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            server.enqueue(new MockResponse().setBody("{\"jobId\":\"123\"}"));
+            server.enqueue(status("CANCELED"));
+            SeatunnelxParameters params = SeatunnelxParametersTest.validParameters();
+            params.setApiUrl(server.url("/").toString());
+            TaskExecutionContext context = new TaskExecutionContext();
+            context.setTaskParams(JSONUtils.toJsonString(params));
+            context.setAppIds("123");
+            RecordingTask task = new RecordingTask(context);
+            task.init();
+            task.cancelApplication();
+            task.handle(mock(TaskCallBack.class));
+            assertEquals(EXIT_CODE_KILL, task.getExitStatusCode());
+            assertEquals(2, server.getRequestCount());
+            assertEquals("/stop-job", server.takeRequest().getPath());
+        }
+    }
+
+    @Test
+    void testCompletionWinsCancelRace() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            server.enqueue(status("FINISHED"));
+            server.enqueue(new MockResponse().setBody("{\"jobId\":\"123\"}"));
+            RecordingTask task = trackingTask(server, "123");
+            task.trackApplicationStatus();
+            task.cancelApplication();
+            assertEquals(EXIT_CODE_SUCCESS, task.getExitStatusCode());
+            assertEquals(1, server.getRequestCount());
+        }
+    }
+
+    @Test
+    void testSavePointFlag() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            server.enqueue(new MockResponse().setBody("{\"jobId\":\"123\"}"));
+            server.enqueue(status("SAVEPOINT_DONE"));
+            RecordingTask task = trackingTask(server, "123");
+            ((SeatunnelxParameters) task.getParameters()).setStopWithSavePoint(true);
+            task.cancelApplication();
+            RecordedRequest request = server.takeRequest(1, TimeUnit.SECONDS);
+            assertNotNull(request);
+            assertTrue(request.getBody().readUtf8().contains("\"isStopWithSavePoint\":true"));
+            task.trackApplicationStatus();
+            assertEquals(EXIT_CODE_KILL, task.getExitStatusCode());
+        }
+    }
+
+    @Test
+    @Timeout(5)
+    void testStopUnconfirmedDeadline() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            server.setDispatcher(new Dispatcher() {
+
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    return request.getPath().equals("/stop-job")
+                            ? new MockResponse().setBody("{\"jobId\":\"123\"}")
+                            : status("RUNNING");
+                }
+            });
+            RecordingTask task = trackingTask(server, "123");
+            task.advanceClock = true;
+            task.cancelApplication();
+            TaskException error = assertThrows(TaskException.class, task::trackApplicationStatus);
+            assertTrue(error.getMessage().contains("stop was not confirmed"));
+            assertEquals(EXIT_CODE_FAILURE, task.getExitStatusCode());
+            assertEquals("123", task.getAppIds());
+            assertTrue(task.clock >= TimeUnit.SECONDS.toNanos(60));
+        }
+    }
+
+    @Test
+    void testCancelBeforeSubmissionDoesNotStartJob() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            server.enqueue(new MockResponse().setBody("{\"jobId\":\"123\"}"));
+            server.enqueue(status("FINISHED"));
+            RecordingTask task = trackingTask(server, null);
+            task.cancelApplication();
+            task.handle(mock(TaskCallBack.class));
+            assertEquals(EXIT_CODE_KILL, task.getExitStatusCode());
+            assertEquals(0, server.getRequestCount());
+        }
+    }
+
+    @Test
+    @Timeout(5)
+    void testCancelInterruptsInFlightStatusQuery() throws Exception {
+        CountDownLatch queried = new CountDownLatch(1);
+        AtomicInteger queries = new AtomicInteger();
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (MockWebServer server = new MockWebServer()) {
+            server.setDispatcher(new Dispatcher() {
+
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    if (request.getPath().equals("/stop-job")) {
+                        return new MockResponse().setBody("{\"jobId\":\"123\"}");
+                    }
+                    if (queries.incrementAndGet() == 1) {
+                        queried.countDown();
+                        return status("RUNNING").setBodyDelay(2, TimeUnit.SECONDS);
+                    }
+                    return status("CANCELED");
+                }
+            });
+            server.start();
+            RecordingTask task = trackingTask(server, "123");
+            Future<?> execution = executor.submit(task::trackApplicationStatus);
+            assertTrue(queried.await(1, TimeUnit.SECONDS));
+            task.cancelApplication();
+            execution.get(1, TimeUnit.SECONDS);
+            assertEquals(EXIT_CODE_KILL, task.getExitStatusCode());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void testCancelBeforeInitUsesRecoveredId() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            server.enqueue(new MockResponse().setBody("{\"jobId\":\"123\"}"));
+            server.enqueue(status("CANCELED"));
+            SeatunnelxParameters params = SeatunnelxParametersTest.validParameters();
+            params.setApiUrl(server.url("/").toString());
+            TaskExecutionContext context = new TaskExecutionContext();
+            context.setTaskParams(JSONUtils.toJsonString(params));
+            context.setAppIds("123");
+            RecordingTask task = new RecordingTask(context);
+            task.cancelApplication();
+            task.init();
+            task.handle(mock(TaskCallBack.class));
+            assertEquals(EXIT_CODE_KILL, task.getExitStatusCode());
+            assertEquals("/stop-job", server.takeRequest().getPath());
         }
     }
 

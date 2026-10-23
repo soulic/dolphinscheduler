@@ -29,6 +29,7 @@ import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
 import org.apache.http.client.methods.HttpPost;
+import org.apache.http.client.methods.HttpRequestBase;
 import org.apache.http.client.methods.HttpUriRequest;
 import org.apache.http.client.utils.URIBuilder;
 import org.apache.http.entity.StringEntity;
@@ -37,9 +38,11 @@ import org.apache.http.impl.client.HttpClientBuilder;
 import org.apache.http.util.EntityUtils;
 
 import java.io.IOException;
-import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.Timer;
+import java.util.TimerTask;
+import java.util.concurrent.atomic.AtomicReference;
 
 import lombok.Getter;
 import lombok.Setter;
@@ -60,6 +63,8 @@ public class SeatunnelApiClient {
     private final ApiVersionEnum apiVersion;
     private final String username;
     private final String password;
+    private final AtomicReference<HttpRequestBase> activeStatusRequest = new AtomicReference<>();
+    private volatile boolean cancellationStarted;
 
     public SeatunnelApiClient(String apiUrl, ApiVersionEnum apiVersion, String username, String password) {
         this.apiUrl = apiUrl.replaceAll("/+$", "");
@@ -87,9 +92,23 @@ public class SeatunnelApiClient {
     }
 
     public JobStatusInfo getJobStatus(String jobId) throws Exception {
+        return getJobStatus(jobId, Long.MAX_VALUE);
+    }
+
+    /** Remaining wall-clock budget for cancellation confirmation, including connection and body reads. */
+    public JobStatusInfo getJobStatus(String jobId, long remainingMs) throws Exception {
         String endpoint =
                 apiVersion == ApiVersionEnum.V1 ? SeatunnelxConstants.RUNNING_JOB : SeatunnelxConstants.JOB_INFO;
-        JsonNode response = parseObject(executeRequest(new HttpGet(buildUrl(endpoint + "/" + jobId))));
+        HttpGet request = new HttpGet(buildUrl(endpoint + "/" + jobId));
+        activeStatusRequest.set(request);
+        JsonNode response;
+        try {
+            // Cover cancellation racing with registration of a previously unbounded query.
+            long budget = cancellationStarted && remainingMs == Long.MAX_VALUE ? 1000 : remainingMs;
+            response = parseObject(executeRequest(request, budget));
+        } finally {
+            activeStatusRequest.compareAndSet(request, null);
+        }
         // Both 2.3.8's legacy handler and 2.3.12's service return only jobId when absent.
         JsonNode returnedId = response.get(SeatunnelxConstants.JOB_ID);
         if (response.size() == 1 && returnedId != null && jobId.equals(returnedId.asText())) {
@@ -109,18 +128,45 @@ public class SeatunnelApiClient {
         return result;
     }
 
+    /** Interrupts only status reads; an in-flight submit must still publish its returned jobId. */
+    public void beginCancellation() {
+        cancellationStarted = true;
+        HttpRequestBase request = activeStatusRequest.get();
+        if (request != null) {
+            request.abort();
+        }
+    }
+
     public void stopJob(String jobId) throws Exception {
+        stopJob(jobId, false);
+    }
+
+    public void stopJob(String jobId, boolean stopWithSavePoint) throws Exception {
+        stopJob(jobId, stopWithSavePoint, Long.MAX_VALUE);
+    }
+
+    /** Acknowledgement is not a terminal status: the task must subsequently observe the job. */
+    public void stopJob(String jobId, boolean stopWithSavePoint, long remainingMs) throws Exception {
         HttpPost request = new HttpPost(buildUrl(SeatunnelxConstants.STOP_JOB));
         ObjectNode body = OBJECT_MAPPER.createObjectNode();
         try {
-            body.put(SeatunnelxConstants.JOB_ID, new BigInteger(jobId));
+            body.put(SeatunnelxConstants.JOB_ID, Long.parseLong(jobId));
         } catch (NumberFormatException e) {
             throw new SeatunnelApiException(PROTOCOL, null);
         }
-        body.put(SeatunnelxConstants.IS_STOP_WITH_SAVE_POINT, false);
+        body.put(SeatunnelxConstants.IS_STOP_WITH_SAVE_POINT, stopWithSavePoint);
         request.setHeader(HttpHeaders.CONTENT_TYPE, "application/json; charset=utf-8");
         request.setEntity(new StringEntity(body.toString(), StandardCharsets.UTF_8));
-        executeRequest(request);
+        JsonNode response = parseObject(executeRequest(request, remainingMs));
+        JsonNode error = response.get(SeatunnelxConstants.ERROR_MSG);
+        if ((error != null && !error.isNull() && StringUtils.isNotBlank(error.asText()))
+                || response.hasNonNull("error") || (response.has("success") && !response.get("success").asBoolean())) {
+            throw new SeatunnelApiException(REMOTE_REJECTED, null);
+        }
+        if (!response.hasNonNull(SeatunnelxConstants.JOB_ID)
+                || !jobId.equals(response.get(SeatunnelxConstants.JOB_ID).asText())) {
+            throw new SeatunnelApiException(PROTOCOL, null);
+        }
     }
 
     private String buildUrl(String endpoint) {
@@ -128,13 +174,33 @@ public class SeatunnelApiClient {
     }
 
     private String executeRequest(HttpUriRequest request) throws SeatunnelApiException {
+        return executeRequest(request, Long.MAX_VALUE);
+    }
+
+    private String executeRequest(HttpUriRequest request, long remainingMs) throws SeatunnelApiException {
+        if (remainingMs <= 0) {
+            throw new SeatunnelApiException(TRANSIENT, null);
+        }
         request.setHeader(HttpHeaders.ACCEPT, "application/json");
         if (StringUtils.isNotBlank(username) && StringUtils.isNotBlank(password)) {
             String encoded =
                     Base64.getEncoder().encodeToString((username + ":" + password).getBytes(StandardCharsets.UTF_8));
             request.setHeader(HttpHeaders.AUTHORIZATION, "Basic " + encoded);
         }
-        RequestConfig config = RequestConfig.custom().setConnectTimeout(30000).setSocketTimeout(60000).build();
+        RequestConfig config = RequestConfig.custom()
+                .setConnectTimeout((int) Math.min(30000, remainingMs))
+                .setSocketTimeout((int) Math.min(60000, remainingMs)).build();
+        // Socket timeouts alone do not bound a response that trickles bytes indefinitely.
+        Timer deadline = remainingMs == Long.MAX_VALUE ? null : new Timer("seatunnelx-request-deadline", true);
+        if (deadline != null) {
+            deadline.schedule(new TimerTask() {
+
+                @Override
+                public void run() {
+                    ((HttpRequestBase) request).abort();
+                }
+            }, remainingMs);
+        }
         try (
                 CloseableHttpClient client = HttpClientBuilder.create().setDefaultRequestConfig(config)
                         .disableAutomaticRetries().disableRedirectHandling().build();
@@ -157,6 +223,10 @@ public class SeatunnelApiClient {
                     : EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new SeatunnelApiException(TRANSIENT, null);
+        } finally {
+            if (deadline != null) {
+                deadline.cancel();
+            }
         }
     }
 

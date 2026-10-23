@@ -610,6 +610,9 @@ export default {
     sea_tunnel_api_url: 'API 地址',
     sea_tunnel_api_url_tips:
       '请输入 SeaTunnel API 地址,例如:http://127.0.0.1:5801',
+    sea_tunnel_stop_savepoint: '停止时保存 savepoint',
+    sea_tunnel_stop_savepoint_tips:
+      '默认关闭。启用前请验证当前集群支持保存停止点；本任务不会自动从停止点恢复。',
     sea_tunnel_substitution: '替换调度参数',
     sea_tunnel_substitution_tips:
       '默认关闭，保留 SeaTunnel HOCON 变量；启用后使用调度参数替换脚本或资源文件中的变量。',

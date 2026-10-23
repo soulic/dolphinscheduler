@@ -475,6 +475,7 @@ interface ITaskParams {
   apiUrl?: string
   apiVersion?: string
   enableParameterSubstitution?: boolean
+  stopWithSavePoint?: boolean
   pollInterval?: number
 }
 

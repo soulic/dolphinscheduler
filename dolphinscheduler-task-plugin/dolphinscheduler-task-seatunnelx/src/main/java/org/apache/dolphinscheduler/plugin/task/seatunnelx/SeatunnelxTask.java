@@ -18,6 +18,7 @@
 package org.apache.dolphinscheduler.plugin.task.seatunnelx;
 
 import static org.apache.dolphinscheduler.plugin.task.api.TaskConstants.EXIT_CODE_FAILURE;
+import static org.apache.dolphinscheduler.plugin.task.api.TaskConstants.EXIT_CODE_KILL;
 import static org.apache.dolphinscheduler.plugin.task.api.TaskConstants.EXIT_CODE_SUCCESS;
 
 import org.apache.dolphinscheduler.common.utils.JSONUtils;
@@ -35,6 +36,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -48,7 +50,12 @@ public class SeatunnelxTask extends AbstractRemoteTask {
     private final TaskExecutionContext taskExecutionContext;
     private SeatunnelxParameters seatunnelxParameters;
     private SeatunnelApiClient seatunnelApiClient;
-    private String jobId;
+    private final Object lifecycleLock = new Object();
+    private volatile boolean cancelRequested;
+    private volatile boolean stopRequested;
+    private volatile boolean terminalConfirmed;
+    private volatile long stopDeadlineNanos;
+    private volatile SeatunnelApiException stopFailure;
 
     protected SeatunnelxTask(TaskExecutionContext taskExecutionContext) {
         super(taskExecutionContext);
@@ -71,16 +78,27 @@ public class SeatunnelxTask extends AbstractRemoteTask {
                 seatunnelxParameters.getApiVersion(),
                 seatunnelxParameters.getUsername(),
                 seatunnelxParameters.getPassword());
+        if (StringUtils.isNotEmpty(taskExecutionContext.getAppIds())) {
+            setAppIds(taskExecutionContext.getAppIds());
+        }
+        sendStopIfRequested();
     }
 
     @Override
     public void submitApplication() throws TaskException {
+        synchronized (lifecycleLock) {
+            if (cancelRequested) {
+                completeConfirmed(EXIT_CODE_KILL);
+                return;
+            }
+        }
         try {
             String jobConfig = buildJobConfig();
             log.info("Submit SeaTunnel job: configurationLength={}", jobConfig.length());
-            jobId = seatunnelApiClient.submitJob(jobConfig, seatunnelxParameters.getJobName());
+            String jobId = seatunnelApiClient.submitJob(jobConfig, seatunnelxParameters.getJobName());
             setAppIds(jobId);
             log.info("SeaTunnel job submitted successfully, jobId: {}", jobId);
+            sendStopIfRequested();
         } catch (TaskException e) {
             setExitStatusCode(EXIT_CODE_FAILURE);
             throw e;
@@ -100,7 +118,10 @@ public class SeatunnelxTask extends AbstractRemoteTask {
      */
     @Override
     public void trackApplicationStatus() throws TaskException {
-        String currentJobId = StringUtils.isNotEmpty(getAppIds()) ? getAppIds() : jobId;
+        if (terminalConfirmed) {
+            return;
+        }
+        String currentJobId = getAppIds();
         if (StringUtils.isEmpty(currentJobId)) {
             setExitStatusCode(EXIT_CODE_FAILURE);
             throw new TaskException("Cannot track SeaTunnel job status: jobId is empty");
@@ -109,7 +130,9 @@ public class SeatunnelxTask extends AbstractRemoteTask {
         try {
             while (true) {
                 try {
-                    String status = seatunnelApiClient.getJobStatus(currentJobId).getJobStatus();
+                    ensureStopWithinDeadline();
+                    String status =
+                            seatunnelApiClient.getJobStatus(currentJobId, remainingStopBudgetMs()).getJobStatus();
                     if (SeatunnelxConstants.STATUS_UNKNOWABLE.equals(status)) {
                         throw new SeatunnelApiException(SeatunnelApiException.ErrorKind.NOT_FOUND, null);
                     }
@@ -118,13 +141,17 @@ public class SeatunnelxTask extends AbstractRemoteTask {
                     }
                     switch (status) {
                         case SeatunnelxConstants.STATUS_FINISHED:
-                            setExitStatusCode(EXIT_CODE_SUCCESS);
+                            completeConfirmed(EXIT_CODE_SUCCESS);
                             log.info("SeaTunnel job {} finished successfully", currentJobId);
                             return;
                         case SeatunnelxConstants.STATUS_FAILED:
+                            completeConfirmed(EXIT_CODE_FAILURE);
+                            return;
                         case SeatunnelxConstants.STATUS_CANCELED:
                         case "SAVEPOINT_DONE":
-                            setExitStatusCode(EXIT_CODE_FAILURE);
+                            boolean localStop = cancelRequested && (SeatunnelxConstants.STATUS_CANCELED.equals(status)
+                                    || Boolean.TRUE.equals(seatunnelxParameters.getStopWithSavePoint()));
+                            completeConfirmed(localStop ? EXIT_CODE_KILL : EXIT_CODE_FAILURE);
                             log.warn("SeaTunnel job {} ended with status {}; inspect the remote logs", currentJobId,
                                     status);
                             return;
@@ -140,9 +167,11 @@ public class SeatunnelxTask extends AbstractRemoteTask {
                         default:
                             throw new SeatunnelApiException(SeatunnelApiException.ErrorKind.PROTOCOL, null);
                     }
+                    ensureStopWithinDeadline();
                     consecutiveFailures = 0;
-                    sleepBeforeNextPoll(seatunnelxParameters.getPollInterval() * 1000L);
+                    waitForNextObservation(seatunnelxParameters.getPollInterval() * 1000L);
                 } catch (SeatunnelApiException e) {
+                    ensureStopWithinDeadline();
                     boolean retryable = e.getKind() == SeatunnelApiException.ErrorKind.TRANSIENT
                             || e.getKind() == SeatunnelApiException.ErrorKind.NOT_FOUND;
                     if (!retryable || ++consecutiveFailures > 3) {
@@ -151,7 +180,7 @@ public class SeatunnelxTask extends AbstractRemoteTask {
                     }
                     log.warn("SeaTunnel job {} query failed: kind={}, retry={}/3", currentJobId,
                             e.getKind(), consecutiveFailures);
-                    sleepBeforeNextPoll(1000L << (consecutiveFailures - 1));
+                    waitForNextObservation(1000L << (consecutiveFailures - 1));
                 }
             }
         } catch (InterruptedException e) {
@@ -167,22 +196,104 @@ public class SeatunnelxTask extends AbstractRemoteTask {
         }
     }
 
+    private void waitForNextObservation(long delayMs) throws InterruptedException {
+        if (cancelRequested) {
+            delayMs = Math.min(delayMs, Math.min(1000L, remainingStopBudgetMs()));
+        }
+        sleepBeforeNextPoll(Math.max(1L, delayMs));
+    }
+
     void sleepBeforeNextPoll(long delayMs) throws InterruptedException {
-        Thread.sleep(delayMs);
+        synchronized (lifecycleLock) {
+            lifecycleLock.wait(delayMs);
+        }
+    }
+
+    long nanoTime() {
+        return System.nanoTime();
+    }
+
+    private long remainingStopBudgetMs() {
+        if (!stopRequested) {
+            return Long.MAX_VALUE;
+        }
+        return Math.max(0, TimeUnit.NANOSECONDS.toMillis(stopDeadlineNanos - nanoTime()));
+    }
+
+    private void ensureStopWithinDeadline() {
+        if (stopRequested && (remainingStopBudgetMs() <= 0 || stopFailure != null)) {
+            throw new TaskException("SeaTunnel job " + getAppIds()
+                    + " stop was not confirmed; remote job may still be running", stopFailure);
+        }
+    }
+
+    private void completeConfirmed(int exitCode) {
+        synchronized (lifecycleLock) {
+            if (!terminalConfirmed) {
+                setExitStatusCode(exitCode);
+                terminalConfirmed = true;
+                lifecycleLock.notifyAll();
+            }
+        }
     }
 
     @Override
+    public String getAppIds() {
+        synchronized (lifecycleLock) {
+            return super.getAppIds();
+        }
+    }
+
+    @Override
+    public void setAppIds(String appIds) {
+        synchronized (lifecycleLock) {
+            super.setAppIds(appIds);
+        }
+    }
+
+    /**
+     * Records cancellation before a jobId is known; publication after submit will send the stop.
+     * HTTP is outside lifecycleLock. Only the tracking thread confirms terminal status.
+     */
+    @Override
     public void cancelApplication() throws TaskException {
-        String currentJobId = StringUtils.isNotEmpty(getAppIds()) ? getAppIds() : jobId;
-        if (StringUtils.isEmpty(currentJobId)) {
-            log.warn("Cannot cancel SeaTunnel job: jobId is empty");
-            return;
+        synchronized (lifecycleLock) {
+            if (terminalConfirmed) {
+                return;
+            }
+            cancelRequested = true;
+            lifecycleLock.notifyAll();
+        }
+        sendStopIfRequested();
+    }
+
+    private void sendStopIfRequested() {
+        String currentJobId;
+        synchronized (lifecycleLock) {
+            currentJobId = getAppIds();
+            if (!cancelRequested || terminalConfirmed || stopRequested || StringUtils.isEmpty(currentJobId)) {
+                return;
+            }
+            stopDeadlineNanos = nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            stopRequested = true;
+            lifecycleLock.notifyAll();
         }
         try {
-            seatunnelApiClient.stopJob(currentJobId);
-            log.info("SeaTunnel job {} stop request sent", currentJobId);
+            seatunnelApiClient.beginCancellation();
+            seatunnelApiClient.stopJob(currentJobId, Boolean.TRUE.equals(seatunnelxParameters.getStopWithSavePoint()),
+                    remainingStopBudgetMs());
+            log.info("SeaTunnel job {} stop acknowledged; waiting for terminal confirmation", currentJobId);
+        } catch (SeatunnelApiException e) {
+            stopFailure = e;
+            log.warn("SeaTunnel job {} stop request failed: kind={}; remote job may still be running", currentJobId,
+                    e.getKind());
         } catch (Exception e) {
-            throw new TaskException("Failed to stop SeaTunnel job: " + currentJobId, e);
+            stopFailure = new SeatunnelApiException(SeatunnelApiException.ErrorKind.PROTOCOL, null);
+            log.warn("SeaTunnel job {} stop request failed; remote job may still be running", currentJobId);
+        } finally {
+            synchronized (lifecycleLock) {
+                lifecycleLock.notifyAll();
+            }
         }
     }
 

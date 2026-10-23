@@ -111,6 +111,17 @@ export function useSeaTunnelApi(model: { [field: string]: any }): IJsonItem[] {
         placeholder: t('project.node.sea_tunnel_poll_interval_tips')
       }
     },
+    {
+      type: 'switch',
+      field: 'stopWithSavePoint',
+      name: t('project.node.sea_tunnel_stop_savepoint')
+    },
+    {
+      type: 'custom',
+      field: 'stopSavepointTips',
+      span: 24,
+      widget: h('p', t('project.node.sea_tunnel_stop_savepoint_tips'))
+    },
     ...useCustomParams({ model, field: 'localParams', isSimple: true })
   ]
 }

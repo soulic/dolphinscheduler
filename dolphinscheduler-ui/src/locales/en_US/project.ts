@@ -628,6 +628,9 @@ export default {
     sea_tunnel_api_url: 'API URL',
     sea_tunnel_api_url_tips:
       'Please enter the SeaTunnel API URL, e.g., http://127.0.0.1:5801',
+    sea_tunnel_stop_savepoint: 'Save a Savepoint When Stopping',
+    sea_tunnel_stop_savepoint_tips:
+      'Off by default. Verify savepoint support on your cluster before enabling. This task does not automatically restore from the savepoint.',
     sea_tunnel_substitution: 'Replace Scheduler Parameters',
     sea_tunnel_substitution_tips:
       'Off by default to preserve SeaTunnel HOCON variables. Enable to replace variables in inline or resource configuration with scheduler parameters.',

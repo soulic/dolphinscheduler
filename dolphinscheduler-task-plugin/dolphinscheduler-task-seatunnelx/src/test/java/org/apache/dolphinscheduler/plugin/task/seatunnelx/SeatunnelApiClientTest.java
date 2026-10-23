@@ -40,6 +40,22 @@ import ch.qos.logback.core.read.ListAppender;
 class SeatunnelApiClientTest {
 
     @Test
+    void testStopBusinessRejection() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            SeatunnelApiClient client =
+                    new SeatunnelApiClient(server.url("/").toString(), ApiVersionEnum.V2, null, null);
+            for (String body : new String[]{"{\"errorMsg\":\"remote-secret\"}", "{\"jobId\":123,\"success\":false}",
+                    "{}", "{\"jobId\":456}"}) {
+                server.enqueue(new MockResponse().setBody(body));
+                Exception error = assertThrows(Exception.class, () -> client.stopJob("123"));
+                assertFalse(error.toString().contains("remote-secret"));
+                assertEquals("SeatunnelApiException", error.getClass().getSimpleName());
+            }
+        }
+    }
+
+    @Test
     void testRequestsForBothVersions() throws Exception {
         for (ApiVersionEnum version : ApiVersionEnum.values()) {
             try (MockWebServer server = new MockWebServer()) {
