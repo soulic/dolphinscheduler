@@ -608,7 +608,13 @@ export default {
     sea_tunnel_queue: '队列',
     sea_tunnel_master_url_tips: '请直接填写地址,例如:127.0.0.1:7077',
     sea_tunnel_api_url: 'API 地址',
-    sea_tunnel_api_url_tips: '请输入 SeaTunnel API 地址,例如:http://127.0.0.1:5801',
+    sea_tunnel_api_url_tips:
+      '请输入 SeaTunnel API 地址,例如:http://127.0.0.1:5801',
+    sea_tunnel_substitution: '替换调度参数',
+    sea_tunnel_substitution_tips:
+      '默认关闭，保留 SeaTunnel HOCON 变量；启用后使用调度参数替换脚本或资源文件中的变量。',
+    sea_tunnel_substitution_disabled:
+      '已配置自定义参数，但尚未开启替换调度参数，这些参数不会替换配置中的变量。',
     sea_tunnel_api_version: 'API 版本',
     sea_tunnel_job_name: '作业名称',
     sea_tunnel_job_name_tips: '请输入作业名称',

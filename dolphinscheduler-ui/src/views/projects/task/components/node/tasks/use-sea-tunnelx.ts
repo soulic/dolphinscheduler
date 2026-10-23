@@ -32,6 +32,7 @@ export function useSeaTunnelApi({
     apiUrl: '',
     apiVersion: 'V2',
     useCustom: true,
+    enableParameterSubstitution: false,
     rawScript:
       '{\n' +
       '  "env": {\n' +

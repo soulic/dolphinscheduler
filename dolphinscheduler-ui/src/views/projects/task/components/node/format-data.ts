@@ -246,6 +246,8 @@ export function formatParams(data: INodeData): {
   if (data.taskType === 'SEATUNNELX') {
     taskParams.apiUrl = data.apiUrl
     taskParams.apiVersion = data.apiVersion
+    taskParams.enableParameterSubstitution =
+      data.enableParameterSubstitution === true
     taskParams.useCustom = data.useCustom
     if (!data.useCustom) {
       taskParams.rawScript = ''

@@ -628,6 +628,11 @@ export default {
     sea_tunnel_api_url: 'API URL',
     sea_tunnel_api_url_tips:
       'Please enter the SeaTunnel API URL, e.g., http://127.0.0.1:5801',
+    sea_tunnel_substitution: 'Replace Scheduler Parameters',
+    sea_tunnel_substitution_tips:
+      'Off by default to preserve SeaTunnel HOCON variables. Enable to replace variables in inline or resource configuration with scheduler parameters.',
+    sea_tunnel_substitution_disabled:
+      'Custom parameters are configured, but scheduler parameter replacement is off. Configuration variables will remain unchanged.',
     sea_tunnel_api_version: 'API Version',
     sea_tunnel_job_name: 'Job Name',
     sea_tunnel_job_name_tips: 'Please enter the job name',

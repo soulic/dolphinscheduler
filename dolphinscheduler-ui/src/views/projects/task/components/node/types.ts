@@ -474,6 +474,7 @@ interface ITaskParams {
   kubeConfig?: string
   apiUrl?: string
   apiVersion?: string
+  enableParameterSubstitution?: boolean
   pollInterval?: number
 }
 

@@ -1,4 +1,4 @@
-import { computed } from 'vue'
+import { computed, h } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useResources, useCustomParams } from '.'
 import type { IJsonItem } from '../types'
@@ -62,6 +62,25 @@ export function useSeaTunnelApi(model: { [field: string]: any }): IJsonItem[] {
     },
     useResources(resourceEditorSpan, true, 1),
     {
+      type: 'switch',
+      field: 'enableParameterSubstitution',
+      name: t('project.node.sea_tunnel_substitution')
+    },
+    {
+      type: 'custom',
+      field: 'substitutionTips',
+      span: 24,
+      widget: h('p', t('project.node.sea_tunnel_substitution_tips'))
+    },
+    {
+      type: 'custom',
+      field: 'substitutionWarning',
+      span: computed(() =>
+        !model.enableParameterSubstitution && model.localParams?.length ? 24 : 0
+      ),
+      widget: h('p', t('project.node.sea_tunnel_substitution_disabled'))
+    },
+    {
       type: 'input',
       field: 'username',
       name: t('project.node.sea_tunnel_username'),
@@ -87,6 +106,8 @@ export function useSeaTunnelApi(model: { [field: string]: any }): IJsonItem[] {
       span: 12,
       props: {
         min: 1,
+        max: 86400,
+        precision: 0,
         placeholder: t('project.node.sea_tunnel_poll_interval_tips')
       }
     },

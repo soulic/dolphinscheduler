@@ -26,10 +26,12 @@ import org.apache.dolphinscheduler.plugin.task.api.TaskException;
 import org.apache.dolphinscheduler.plugin.task.api.TaskExecutionContext;
 import org.apache.dolphinscheduler.plugin.task.api.parameters.AbstractParameters;
 import org.apache.dolphinscheduler.plugin.task.api.resource.ResourceContext;
+import org.apache.dolphinscheduler.plugin.task.api.utils.ParameterUtils;
 
 import org.apache.commons.lang3.StringUtils;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
@@ -79,6 +81,9 @@ public class SeatunnelxTask extends AbstractRemoteTask {
             jobId = seatunnelApiClient.submitJob(jobConfig, seatunnelxParameters.getJobName());
             setAppIds(jobId);
             log.info("SeaTunnel job submitted successfully, jobId: {}", jobId);
+        } catch (TaskException e) {
+            setExitStatusCode(EXIT_CODE_FAILURE);
+            throw e;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             setExitStatusCode(EXIT_CODE_FAILURE);
@@ -174,19 +179,32 @@ public class SeatunnelxTask extends AbstractRemoteTask {
         return seatunnelxParameters;
     }
 
+    /** Reads UTF-8 configuration; scheduler replacement is opt-in to preserve native HOCON variables. */
     private String buildJobConfig() throws Exception {
         String configContent;
         if (Boolean.TRUE.equals(seatunnelxParameters.getUseCustom())) {
             configContent = seatunnelxParameters.getRawScript();
         } else {
-            String resourceFileName = seatunnelxParameters.getResourceList().get(0).getResourceName();
-            ResourceContext resourceContext =
-                    taskExecutionContext.getResourceContext();
-            configContent = org.apache.commons.io.FileUtils.readFileToString(
-                    new File(resourceContext.getResourceItem(resourceFileName).getResourceAbsolutePathInLocal()),
-                    StandardCharsets.UTF_8);
+            ResourceContext resourceContext = taskExecutionContext.getResourceContext();
+            if (resourceContext == null) {
+                throw new TaskException("SeaTunnel configuration resource context is unavailable");
+            }
+            try {
+                String resourceFileName = seatunnelxParameters.getResourceList().get(0).getResourceName();
+                String localPath = resourceContext.getResourceItem(resourceFileName).getResourceAbsolutePathInLocal();
+                if (StringUtils.isBlank(localPath)) {
+                    throw new TaskException("SeaTunnel configuration resource local path is unavailable");
+                }
+                configContent =
+                        org.apache.commons.io.FileUtils.readFileToString(new File(localPath), StandardCharsets.UTF_8);
+            } catch (IOException | IllegalArgumentException e) {
+                throw new TaskException("SeaTunnel configuration resource is unavailable or unreadable");
+            }
         }
-
+        if (Boolean.TRUE.equals(seatunnelxParameters.getEnableParameterSubstitution())) {
+            return ParameterUtils.convertParameterPlaceholders(configContent,
+                    ParameterUtils.convert(taskExecutionContext.getPrepareParamsMap()));
+        }
         return configContent;
     }
 }
