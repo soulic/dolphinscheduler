@@ -124,7 +124,7 @@ public class SeatunnelxTask extends AbstractRemoteTask {
                         log.info("SeaTunnel job {} finished successfully", currentJobId);
                         return;
                     case SeatunnelxConstants.STATUS_FAILED:
-                        log.error("SeaTunnel job {} failed: {}", currentJobId, statusInfo.getErrorMsg());
+                        log.error("SeaTunnel job {} failed; inspect the remote server logs for details", currentJobId);
                         setExitStatusCode(EXIT_CODE_FAILURE);
                         return;
                     case SeatunnelxConstants.STATUS_CANCELED:

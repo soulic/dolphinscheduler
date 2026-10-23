@@ -1,173 +1,171 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package org.apache.dolphinscheduler.plugin.task.seatunnelx;
+
+import static org.apache.dolphinscheduler.plugin.task.seatunnelx.SeatunnelApiException.ErrorKind.AUTHENTICATION;
+import static org.apache.dolphinscheduler.plugin.task.seatunnelx.SeatunnelApiException.ErrorKind.NOT_FOUND;
+import static org.apache.dolphinscheduler.plugin.task.seatunnelx.SeatunnelApiException.ErrorKind.PROTOCOL;
+import static org.apache.dolphinscheduler.plugin.task.seatunnelx.SeatunnelApiException.ErrorKind.REMOTE_REJECTED;
+import static org.apache.dolphinscheduler.plugin.task.seatunnelx.SeatunnelApiException.ErrorKind.TRANSIENT;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.http.HttpHeaders;
-import org.apache.http.HttpResponse;
-import org.apache.http.HttpStatus;
 import org.apache.http.client.config.RequestConfig;
+import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
 import org.apache.http.client.methods.HttpPost;
+import org.apache.http.client.methods.HttpUriRequest;
 import org.apache.http.client.utils.URIBuilder;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClientBuilder;
 import org.apache.http.util.EntityUtils;
 
+import java.io.IOException;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
-import lombok.extern.slf4j.Slf4j;
+import lombok.Getter;
+import lombok.Setter;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
-@Slf4j
+/**
+ * SeaTunnel REST transport. The Worker validates parameters before construction.
+ * Every request owns and closes its client/response; automatic retries and redirects are disabled
+ * because submitting again after a lost response can start a duplicate remote job.
+ */
 public class SeatunnelApiClient {
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private final String apiUrl;
     private final ApiVersionEnum apiVersion;
     private final String username;
     private final String password;
 
     public SeatunnelApiClient(String apiUrl, ApiVersionEnum apiVersion, String username, String password) {
-        this.apiUrl = apiUrl.endsWith("/") ? apiUrl.substring(0, apiUrl.length() - 1) : apiUrl;
+        this.apiUrl = apiUrl.replaceAll("/+$", "");
         this.apiVersion = apiVersion;
         this.username = username;
         this.password = password;
     }
 
+    /** Sends HOCON once. A transport error does not prove that the server rejected submission. */
     public String submitJob(String jobConfig, String jobName) throws Exception {
-        String url = buildUrl(SeatunnelxConstants.SUBMIT_JOB);
-        URIBuilder uriBuilder = new URIBuilder(url);
+        URIBuilder uri = new URIBuilder(buildUrl(SeatunnelxConstants.SUBMIT_JOB));
         if (StringUtils.isNotBlank(jobName)) {
-            uriBuilder.addParameter(SeatunnelxConstants.JOB_NAME, jobName);
+            uri.addParameter(SeatunnelxConstants.JOB_NAME, jobName);
         }
-        
-        uriBuilder.addParameter(SeatunnelxConstants.FORMART, SeatunnelxConstants.FORMART_HOCON);
-        HttpPost httpPost = new HttpPost(uriBuilder.build());
-        httpPost.addHeader("Content-Type", "text/plain; charset=utf-8");
-        httpPost.setHeader("Accept", "application/json");
-        addAuthHeader(httpPost);
-        httpPost.setEntity(new StringEntity(jobConfig, StandardCharsets.UTF_8));
-
-        log.info("Submit SeaTunnel job to: {}", uriBuilder.build());
-        String response = executeRequest(httpPost);
-        log.info("Submit SeaTunnel job response: {}", response);
-
-        JsonNode jsonNode = OBJECT_MAPPER.readTree(response);
-        if (jsonNode.has(SeatunnelxConstants.JOB_ID)) {
-            return jsonNode.get(SeatunnelxConstants.JOB_ID).asText();
+        uri.addParameter(SeatunnelxConstants.FORMART, SeatunnelxConstants.FORMART_HOCON);
+        HttpPost request = new HttpPost(uri.build());
+        request.setHeader(HttpHeaders.CONTENT_TYPE, "text/plain; charset=utf-8");
+        request.setEntity(new StringEntity(jobConfig, StandardCharsets.UTF_8));
+        JsonNode response = parseObject(executeRequest(request));
+        JsonNode jobId = response.get(SeatunnelxConstants.JOB_ID);
+        if (jobId == null || !(jobId.isTextual() || jobId.isIntegralNumber()) || StringUtils.isBlank(jobId.asText())) {
+            throw new SeatunnelApiException(PROTOCOL, null);
         }
-        throw new RuntimeException("Failed to submit SeaTunnel job, response: " + response);
+        return jobId.asText();
     }
 
     public JobStatusInfo getJobStatus(String jobId) throws Exception {
-        String url;
-        if (apiVersion == ApiVersionEnum.V1) {
-            url = buildUrl(SeatunnelxConstants.RUNNING_JOB + "/" + jobId);
-        } else {
-            url = buildUrl(SeatunnelxConstants.JOB_INFO + "/" + jobId);
+        String endpoint =
+                apiVersion == ApiVersionEnum.V1 ? SeatunnelxConstants.RUNNING_JOB : SeatunnelxConstants.JOB_INFO;
+        JsonNode response = parseObject(executeRequest(new HttpGet(buildUrl(endpoint + "/" + jobId))));
+        JsonNode status = response.get(SeatunnelxConstants.JOB_STATUS);
+        if (status == null || !status.isTextual() || StringUtils.isBlank(status.asText())) {
+            throw new SeatunnelApiException(PROTOCOL, null);
         }
-
-        HttpGet httpGet = new HttpGet(url);
-        httpGet.setHeader("Accept", "application/json");
-        addAuthHeader(httpGet);
-
-        log.debug("Query SeaTunnel job status: {}", url);
-        String response = executeRequest(httpGet);
-
-        JsonNode jsonNode = OBJECT_MAPPER.readTree(response);
-        JobStatusInfo statusInfo = new JobStatusInfo();
-        if (jsonNode.has(SeatunnelxConstants.JOB_STATUS)) {
-            statusInfo.setJobStatus(jsonNode.get(SeatunnelxConstants.JOB_STATUS).asText());
-        }
-        if (jsonNode.has(SeatunnelxConstants.ERROR_MSG) && !jsonNode.get(SeatunnelxConstants.ERROR_MSG).isNull()) {
-            statusInfo.setErrorMsg(jsonNode.get(SeatunnelxConstants.ERROR_MSG).asText());
-        }
-        if (jsonNode.has(SeatunnelxConstants.JOB_ID)) {
-            statusInfo.setJobId(jsonNode.get(SeatunnelxConstants.JOB_ID).asText());
-        }
-        return statusInfo;
+        JobStatusInfo result = new JobStatusInfo();
+        result.setJobId(jobId);
+        result.setJobStatus(status.asText());
+        // Error details belong to the remote server's logs, which may contain connector credentials.
+        return result;
     }
 
     public void stopJob(String jobId) throws Exception {
-        String url = buildUrl(SeatunnelxConstants.STOP_JOB);
-        HttpPost httpPost = new HttpPost(url);
-        httpPost.addHeader("Content-Type", "application/json; charset=utf-8");
-        httpPost.setHeader("Accept", "application/json");
-        addAuthHeader(httpPost);
-
-        String requestBody = String.format("{\"%s\": %s, \"%s\": false}",
-                SeatunnelxConstants.JOB_ID, jobId,
-                SeatunnelxConstants.IS_STOP_WITH_SAVE_POINT);
-        httpPost.setEntity(new StringEntity(requestBody, StandardCharsets.UTF_8));
-
-        log.info("Stop SeaTunnel job: {}, url: {}", jobId, url);
-        String response = executeRequest(httpPost);
-        log.info("Stop SeaTunnel job response: {}", response);
+        HttpPost request = new HttpPost(buildUrl(SeatunnelxConstants.STOP_JOB));
+        ObjectNode body = OBJECT_MAPPER.createObjectNode();
+        try {
+            body.put(SeatunnelxConstants.JOB_ID, new BigInteger(jobId));
+        } catch (NumberFormatException e) {
+            throw new SeatunnelApiException(PROTOCOL, null);
+        }
+        body.put(SeatunnelxConstants.IS_STOP_WITH_SAVE_POINT, false);
+        request.setHeader(HttpHeaders.CONTENT_TYPE, "application/json; charset=utf-8");
+        request.setEntity(new StringEntity(body.toString(), StandardCharsets.UTF_8));
+        executeRequest(request);
     }
 
     private String buildUrl(String endpoint) {
         return apiUrl + apiVersion.getPathPrefix() + endpoint;
     }
 
-    private void addAuthHeader(HttpPost httpPost) {
+    private String executeRequest(HttpUriRequest request) throws SeatunnelApiException {
+        request.setHeader(HttpHeaders.ACCEPT, "application/json");
         if (StringUtils.isNotBlank(username) && StringUtils.isNotBlank(password)) {
-            String auth = username + ":" + password;
-            String encodedAuth = Base64.getEncoder().encodeToString(auth.getBytes(StandardCharsets.UTF_8));
-            httpPost.setHeader(HttpHeaders.AUTHORIZATION, "Basic " + encodedAuth);
+            String encoded =
+                    Base64.getEncoder().encodeToString((username + ":" + password).getBytes(StandardCharsets.UTF_8));
+            request.setHeader(HttpHeaders.AUTHORIZATION, "Basic " + encoded);
         }
-    }
-
-    private void addAuthHeader(HttpGet httpGet) {
-        if (StringUtils.isNotBlank(username) && StringUtils.isNotBlank(password)) {
-            String auth = username + ":" + password;
-            String encodedAuth = Base64.getEncoder().encodeToString(auth.getBytes(StandardCharsets.UTF_8));
-            httpGet.setHeader(HttpHeaders.AUTHORIZATION, "Basic " + encodedAuth);
-        }
-    }
-
-    private String executeRequest(HttpPost httpPost) throws Exception {
-        RequestConfig requestConfig = RequestConfig.custom()
-                .setConnectTimeout(30_000)
-                .setSocketTimeout(60_000)
-                .build();
+        RequestConfig config = RequestConfig.custom().setConnectTimeout(30000).setSocketTimeout(60000).build();
         try (
-                CloseableHttpClient httpClient = HttpClientBuilder.create()
-                        .setDefaultRequestConfig(requestConfig)
-                        .build()) {
-            HttpResponse response = httpClient.execute(httpPost);
+                CloseableHttpClient client = HttpClientBuilder.create().setDefaultRequestConfig(config)
+                        .disableAutomaticRetries().disableRedirectHandling().build();
+                CloseableHttpResponse response = client.execute(request)) {
             int statusCode = response.getStatusLine().getStatusCode();
-            String result = EntityUtils.toString(response.getEntity());
-            if (statusCode != HttpStatus.SC_OK) {
-                throw new RuntimeException("HTTP request failed with status: " + statusCode + ", response: " + result);
+            if (statusCode != 200) {
+                if (statusCode == 401 || statusCode == 403) {
+                    throw new SeatunnelApiException(AUTHENTICATION, statusCode);
+                }
+                if (statusCode == 404) {
+                    throw new SeatunnelApiException(NOT_FOUND, statusCode);
+                }
+                if (statusCode == 429 || statusCode == 500 || statusCode == 502 || statusCode == 503
+                        || statusCode == 504) {
+                    throw new SeatunnelApiException(TRANSIENT, statusCode);
+                }
+                throw new SeatunnelApiException(REMOTE_REJECTED, statusCode);
             }
-            return result;
+            return response.getEntity() == null ? ""
+                    : EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new SeatunnelApiException(TRANSIENT, null);
         }
     }
 
-    private String executeRequest(HttpGet httpGet) throws Exception {
-        RequestConfig requestConfig = RequestConfig.custom()
-                .setConnectTimeout(30_000)
-                .setSocketTimeout(60_000)
-                .build();
-        try (
-                CloseableHttpClient httpClient = HttpClientBuilder.create()
-                        .setDefaultRequestConfig(requestConfig)
-                        .build()) {
-            HttpResponse response = httpClient.execute(httpGet);
-            int statusCode = response.getStatusLine().getStatusCode();
-            String result = EntityUtils.toString(response.getEntity());
-            if (statusCode != HttpStatus.SC_OK) {
-                throw new RuntimeException("HTTP request failed with status: " + statusCode + ", response: " + result);
+    private JsonNode parseObject(String body) throws SeatunnelApiException {
+        try {
+            JsonNode result = OBJECT_MAPPER.readTree(body);
+            if (result != null && result.isObject()) {
+                return result;
             }
-            return result;
+        } catch (IOException e) {
+            // Do not attach a Jackson exception: its message embeds the response body.
         }
+        throw new SeatunnelApiException(PROTOCOL, null);
     }
 
-    @lombok.Getter
-    @lombok.Setter
+    @Getter
+    @Setter
     public static class JobStatusInfo {
 
         private String jobId;
