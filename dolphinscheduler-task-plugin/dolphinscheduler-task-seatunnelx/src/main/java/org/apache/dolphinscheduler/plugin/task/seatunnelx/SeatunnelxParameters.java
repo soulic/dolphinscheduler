@@ -17,6 +17,8 @@
 
 package org.apache.dolphinscheduler.plugin.task.seatunnelx;
 
+import org.apache.dolphinscheduler.common.utils.JSONUtils;
+import org.apache.dolphinscheduler.plugin.task.api.TaskException;
 import org.apache.dolphinscheduler.plugin.task.api.model.ResourceInfo;
 import org.apache.dolphinscheduler.plugin.task.api.parameters.AbstractParameters;
 
@@ -52,6 +54,22 @@ public class SeatunnelxParameters extends AbstractParameters {
     private String jobName;
     private Boolean enableParameterSubstitution = false;
     private Boolean stopWithSavePoint = false;
+
+    /**
+     * Shared Worker/channel parsing boundary. JSONUtils exceptions embed the original JSON and
+     * Jackson cause, so neither may escape into scheduler logs when configuration is malformed.
+     */
+    static SeatunnelxParameters fromJson(String taskParams) {
+        try {
+            SeatunnelxParameters parameters = JSONUtils.parseObject(taskParams, SeatunnelxParameters.class);
+            if (parameters != null) {
+                return parameters;
+            }
+        } catch (RuntimeException e) {
+            // Deliberately discard the input-bearing exception and its cause.
+        }
+        throw new TaskException("Invalid SeaTunnel API task parameter: taskParams");
+    }
 
     /** Returns the legacy ten-second default for an omitted or explicitly null interval. */
     public Integer getPollInterval() {

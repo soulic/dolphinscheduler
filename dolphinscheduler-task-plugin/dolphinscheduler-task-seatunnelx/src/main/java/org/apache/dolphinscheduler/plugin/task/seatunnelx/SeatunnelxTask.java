@@ -21,7 +21,6 @@ import static org.apache.dolphinscheduler.plugin.task.api.TaskConstants.EXIT_COD
 import static org.apache.dolphinscheduler.plugin.task.api.TaskConstants.EXIT_CODE_KILL;
 import static org.apache.dolphinscheduler.plugin.task.api.TaskConstants.EXIT_CODE_SUCCESS;
 
-import org.apache.dolphinscheduler.common.utils.JSONUtils;
 import org.apache.dolphinscheduler.plugin.task.api.AbstractRemoteTask;
 import org.apache.dolphinscheduler.plugin.task.api.TaskException;
 import org.apache.dolphinscheduler.plugin.task.api.TaskExecutionContext;
@@ -65,7 +64,7 @@ public class SeatunnelxTask extends AbstractRemoteTask {
     @Override
     public void init() {
         final String taskParams = taskExecutionContext.getTaskParams();
-        this.seatunnelxParameters = JSONUtils.parseObject(taskParams, SeatunnelxParameters.class);
+        this.seatunnelxParameters = SeatunnelxParameters.fromJson(taskParams);
         if (this.seatunnelxParameters == null || !this.seatunnelxParameters.checkParameters()) {
             throw new TaskException("Invalid SeaTunnel API task parameter: "
                     + (seatunnelxParameters == null ? "taskParams" : seatunnelxParameters.validationError()));
@@ -169,7 +168,7 @@ public class SeatunnelxTask extends AbstractRemoteTask {
                     }
                     ensureStopWithinDeadline();
                     consecutiveFailures = 0;
-                    waitForNextObservation(seatunnelxParameters.getPollInterval() * 1000L);
+                    sleepBeforeNextPoll(seatunnelxParameters.getPollInterval() * 1000L);
                 } catch (SeatunnelApiException e) {
                     ensureStopWithinDeadline();
                     boolean retryable = e.getKind() == SeatunnelApiException.ErrorKind.TRANSIENT
@@ -180,7 +179,7 @@ public class SeatunnelxTask extends AbstractRemoteTask {
                     }
                     log.warn("SeaTunnel job {} query failed: kind={}, retry={}/3", currentJobId,
                             e.getKind(), consecutiveFailures);
-                    waitForNextObservation(1000L << (consecutiveFailures - 1));
+                    sleepBeforeNextPoll(1000L << (consecutiveFailures - 1));
                 }
             }
         } catch (InterruptedException e) {
@@ -196,16 +195,15 @@ public class SeatunnelxTask extends AbstractRemoteTask {
         }
     }
 
-    private void waitForNextObservation(long delayMs) throws InterruptedException {
-        if (cancelRequested) {
-            delayMs = Math.min(delayMs, Math.min(1000L, remainingStopBudgetMs()));
-        }
-        sleepBeforeNextPoll(Math.max(1L, delayMs));
-    }
-
     void sleepBeforeNextPoll(long delayMs) throws InterruptedException {
         synchronized (lifecycleLock) {
-            lifecycleLock.wait(delayMs);
+            // Decide and wait under the notification lock: cancellation before this acquisition
+            // must shorten the wait even if all of its notifications have already happened.
+            ensureStopWithinDeadline();
+            if (cancelRequested) {
+                delayMs = Math.min(delayMs, Math.min(1000L, remainingStopBudgetMs()));
+            }
+            lifecycleLock.wait(Math.max(1L, delayMs));
         }
     }
 

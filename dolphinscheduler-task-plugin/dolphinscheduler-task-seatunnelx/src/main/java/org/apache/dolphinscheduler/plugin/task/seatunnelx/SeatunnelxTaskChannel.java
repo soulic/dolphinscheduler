@@ -17,7 +17,6 @@
 
 package org.apache.dolphinscheduler.plugin.task.seatunnelx;
 
-import org.apache.dolphinscheduler.common.utils.JSONUtils;
 import org.apache.dolphinscheduler.plugin.task.api.AbstractTask;
 import org.apache.dolphinscheduler.plugin.task.api.TaskChannel;
 import org.apache.dolphinscheduler.plugin.task.api.TaskExecutionContext;
@@ -32,7 +31,7 @@ public class SeatunnelxTaskChannel implements TaskChannel {
 
     @Override
     public AbstractParameters parseParameters(String taskParams) {
-        return JSONUtils.parseObject(taskParams, SeatunnelxParameters.class);
+        return SeatunnelxParameters.fromJson(taskParams);
     }
 
 }

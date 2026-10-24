@@ -39,6 +39,8 @@ import org.apache.dolphinscheduler.plugin.task.api.model.Property;
 import org.apache.dolphinscheduler.plugin.task.api.model.ResourceInfo;
 import org.apache.dolphinscheduler.plugin.task.api.resource.ResourceContext;
 
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -467,6 +469,66 @@ class SeatunnelxTaskTest {
             task.handle(mock(TaskCallBack.class));
             assertEquals(EXIT_CODE_KILL, task.getExitStatusCode());
             assertEquals("/stop-job", server.takeRequest().getPath());
+        }
+    }
+
+    @Test
+    void testMalformedTaskParamsNeverExposeSecrets() {
+        for (String json : new String[]{
+                "{\"password\":\"parse-secret\",\"rawScript\":\"token-secret\",\"pollInterval\":\"invalid\"}",
+                "{\"password\":\"parse-secret\",\"rawScript\":\"token-secret\""}) {
+            TaskExecutionContext context = new TaskExecutionContext();
+            context.setTaskParams(json);
+            RuntimeException initError = assertThrows(RuntimeException.class, () -> new SeatunnelxTask(context).init());
+            RuntimeException channelError =
+                    assertThrows(RuntimeException.class, () -> new SeatunnelxTaskChannel().parseParameters(json));
+            for (RuntimeException error : Arrays.asList(initError, channelError)) {
+                StringWriter trace = new StringWriter();
+                error.printStackTrace(new PrintWriter(trace));
+                assertFalse(trace.toString().contains("parse-secret"));
+                assertFalse(trace.toString().contains("token-secret"));
+                assertEquals(TaskException.class, error.getClass());
+                assertEquals(null, error.getCause());
+            }
+        }
+    }
+
+    @Test
+    @Timeout(6)
+    void testCancellationBetweenPollDecisionAndWaitIsNotLost() throws Exception {
+        CountDownLatch beforeWait = new CountDownLatch(1);
+        CountDownLatch releaseWait = new CountDownLatch(1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            server.enqueue(status("RUNNING"));
+            server.enqueue(new MockResponse().setBody("{\"jobId\":\"123\"}"));
+            server.enqueue(status("CANCELED"));
+            SeatunnelxParameters params = SeatunnelxParametersTest.validParameters();
+            params.setApiUrl(server.url("/").toString());
+            params.setPollInterval(86400);
+            TaskExecutionContext context = new TaskExecutionContext();
+            context.setTaskParams(JSONUtils.toJsonString(params));
+            context.setAppIds("123");
+            SeatunnelxTask task = new SeatunnelxTask(context) {
+
+                @Override
+                void sleepBeforeNextPoll(long delayMs) throws InterruptedException {
+                    beforeWait.countDown();
+                    assertTrue(releaseWait.await(3, TimeUnit.SECONDS));
+                    super.sleepBeforeNextPoll(delayMs);
+                }
+            };
+            task.init();
+            Future<?> execution = executor.submit(task::trackApplicationStatus);
+            assertTrue(beforeWait.await(1, TimeUnit.SECONDS));
+            task.cancelApplication();
+            releaseWait.countDown();
+            execution.get(3, TimeUnit.SECONDS);
+            assertEquals(EXIT_CODE_KILL, task.getExitStatusCode());
+        } finally {
+            releaseWait.countDown();
+            executor.shutdownNow();
         }
     }
 
